@@ -6,9 +6,9 @@ const https = require('https');
 class StreamProxyEngine {
   constructor() {
     this.server = null;
-    this.port = 0; // İşletim sisteminden boş bir port otomatik alınacak
+    this.port = 8899;
     this.dnsCache = new Map();
-    this.chunkSize = 2; // Video akışı ve SNI için 2 byte parçalama
+    this.chunkSize = 2;
     this.dohUrl = 'https://cloudflare-dns.com/dns-query';
   }
 
@@ -30,7 +30,7 @@ class StreamProxyEngine {
             const json = JSON.parse(data);
             const answer = json.Answer && json.Answer.find(a => a.type === 1);
             if (answer) {
-              this.dnsCache.set(hostname, { ip: answer.data, expires: Date.now() + 300000 });
+              this.dnsCache.set(hostname, { ip: answer.data, expires: Date.now() + 600000 });
               return resolve(answer.data);
             }
           } catch (_) {}
@@ -43,12 +43,17 @@ class StreamProxyEngine {
     });
   }
 
-  writeFragmented(socket, buffer) {
+  writeFragmented(socket, buffer, chunkSize) {
     if (socket.destroyed) return;
-    for (let offset = 0; offset < buffer.length; offset += this.chunkSize) {
-      const end = Math.min(offset + this.chunkSize, buffer.length);
+    for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+      const end = Math.min(offset + chunkSize, buffer.length);
       socket.write(buffer.subarray(offset, end));
     }
+  }
+
+  optimizeSocket(socket) {
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, 15000);
   }
 
   start() {
@@ -62,32 +67,28 @@ class StreamProxyEngine {
         const [hostname, portStr] = req.url.split(':');
         const port = parseInt(portStr, 10) || 443;
 
-        clientSocket.setNoDelay(true);
+        this.optimizeSocket(clientSocket);
 
         try {
           const targetIp = await this.resolveDoH(hostname);
-          const serverSocket = net.connect({
-            port,
-            host: targetIp,
-            highWaterMark: 256 * 1024 // 4K/1080p video tamponu için 256KB buffer
-          }, () => {
-            serverSocket.setNoDelay(true);
-            serverSocket.setKeepAlive(true, 15000);
+          // 4K/1080p video akışı için 256KB yüksek tampon bellek
+          const serverSocket = net.connect({ port, host: targetIp, highWaterMark: 262144 }, () => {
+            this.optimizeSocket(serverSocket);
             clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
 
             let isFirstPacket = true;
 
             if (head && head.length > 0) {
-              this.writeFragmented(serverSocket, head);
+              this.writeFragmented(serverSocket, head, this.chunkSize);
               isFirstPacket = false;
             }
 
             clientSocket.on('data', (chunk) => {
               if (isFirstPacket) {
                 isFirstPacket = false;
-                this.writeFragmented(serverSocket, chunk);
-              } else if (!serverSocket.destroyed) {
-                serverSocket.write(chunk);
+                this.writeFragmented(serverSocket, chunk, this.chunkSize);
+              } else {
+                if (!serverSocket.destroyed) serverSocket.write(chunk);
               }
             });
 
@@ -111,10 +112,7 @@ class StreamProxyEngine {
       });
 
       this.server.on('error', reject);
-      this.server.listen(0, '127.0.0.1', () => {
-        this.port = this.server.address().port;
-        resolve(this.port);
-      });
+      this.server.listen(this.port, '127.0.0.1', () => resolve(this.port));
     });
   }
 
