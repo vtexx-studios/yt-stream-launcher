@@ -1,0 +1,24 @@
+{
+"name": "yt-stream-launcher",
+"version": "1.0.0",
+"description": "Standalone Desktop Video Launcher with Built-in TCP Fragmentation",
+"main": "src/main.js",
+"scripts": {
+"start": "electron .",
+"build:win": "electron-builder --win portable"
+},
+"build": {
+"appId": "com.github.ytstreamlauncher",
+"productName": "YT-Stream Launcher",
+"directories": {
+"output": "dist"
+},
+"win": {
+"target": "portable"
+}
+},
+"devDependencies": {
+"electron": "^33.2.0",
+"electron-builder": "^25.1.8"
+}
+}
