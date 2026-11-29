@@ -1,0 +1,31 @@
+name: Build YT-Stream Windows EXE
+
+on:
+push:
+branches: [ main ]
+workflow_dispatch:
+
+jobs:
+build:
+runs-on: windows-latest
+
+steps:
+  - name: Depoyu İndir
+    uses: actions/checkout@v4
+
+  - name: Node.js Kur
+    uses: actions/setup-node@v4
+    with:
+      node-version: 20
+
+  - name: Bağımlılıkları Yükle
+    run: npm install
+
+  - name: Windows Portable EXE Derle
+    run: npm run build:win
+
+  - name: Çıktıyı Yükle
+    uses: actions/upload-artifact@v4
+    with:
+      name: YT-Stream-Launcher-Windows
+      path: dist/*.exe
