@@ -1,26 +1,30 @@
-const { app, BrowserWindow, session, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage } = require('electron');
 const StreamProxyEngine = require('./proxy/engine');
+
+// Video yavaşlamasını önlemek için UDP/QUIC protokolünü kapat ve TCP'ye zorla
+app.commandLine.appendSwitch('disable-quic');
+app.commandLine.appendSwitch('ignore-certificate-errors');
 
 let mainWindow;
 let tray = null;
 let engine;
 let isQuitting = false;
-let isAlwaysOnTop = false;
+let alwaysOnTop = false;
 
-// UDP/QUIC protokolünü kapatarak videoların TCP üzerinden kesintisiz akmasını sağla
-app.commandLine.appendSwitch('disable-quic');
-
-function createRedPlayIcon() {
+function createTrayIcon() {
   const size = 16;
   const rgba = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
+      const dx = x - 7.5;
+      const dy = y - 7.5;
+      const dist = Math.sqrt(dx * dx + dy * dy);
       const idx = (y * size + x) * 4;
-      if (x >= 1 && x <= 14 && y >= 2 && y <= 13) {
-        rgba[idx] = 239;     // R
-        rgba[idx + 1] = 68;  // G
-        rgba[idx + 2] = 68;  // B
-        rgba[idx + 3] = 255; // A
+      if (dist <= 6.5) {
+        rgba[idx] = 239;     // Kırmızı
+        rgba[idx + 1] = 68;
+        rgba[idx + 2] = 68;
+        rgba[idx + 3] = 255;
       } else {
         rgba[idx + 3] = 0;
       }
@@ -46,30 +50,58 @@ function buildAppMenu() {
         {
           label: 'Her Zaman Üstte (Mini Mod)',
           type: 'checkbox',
-          checked: isAlwaysOnTop,
+          checked: alwaysOnTop,
           click: (menuItem) => {
-            isAlwaysOnTop = menuItem.checked;
-            mainWindow.setAlwaysOnTop(isAlwaysOnTop);
+            alwaysOnTop = menuItem.checked;
+            mainWindow.setAlwaysOnTop(alwaysOnTop);
           }
         },
-        {
-          label: 'Arka Plana Gizle (Sistem Tepsisi)',
-          click: () => mainWindow.hide()
-        }
+        { label: 'Arka Plana Gizle (Sistem Tepsisi)', click: () => mainWindow.hide() }
       ]
     }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function setupTray() {
-  tray = new Tray(createRedPlayIcon());
-  tray.setToolTip('YT-Stream Launcher');
+async function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1200,
+    height: 760,
+    title: 'YT Stream Launcher',
+    backgroundColor: '#0f0f0f',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  // Sadece bu uygulamanın trafiğini yerel DPI motoruna yönlendir (Windows ayarlarına dokunmaz)
+  await mainWindow.webContents.session.setProxy({
+    proxyRules: 'http=127.0.0.1:8899;https=127.0.0.1:8899'
+  });
+
+  buildAppMenu();
+  mainWindow.loadURL('https://www.youtube.com');
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+}
+
+app.whenReady().then(async () => {
+  engine = new StreamProxyEngine();
+  await engine.start();
+  await createWindow();
+
+  tray = new Tray(createTrayIcon());
+  tray.setToolTip('YT Stream Launcher (Arka Planda Aktif)');
   tray.on('double-click', () => mainWindow.show());
 
-  const contextMenu = Menu.buildFromTemplate([
-    { label: 'Oynatıcıyı Göster', click: () => mainWindow.show() },
-    { label: 'Ana Sayfaya Dön', click: () => { mainWindow.show(); mainWindow.loadURL('https://www.youtube.com'); } },
+  const trayMenu = Menu.buildFromTemplate([
+    { label: 'Pencereyi Göster', click: () => mainWindow.show() },
     { type: 'separator' },
     {
       label: 'Tamamen Çıkış Yap',
@@ -79,47 +111,7 @@ function setupTray() {
       }
     }
   ]);
-  tray.setContextMenu(contextMenu);
-}
-
-app.whenReady().then(async () => {
-  engine = new StreamProxyEngine();
-  const proxyPort = await engine.start();
-
-  // Sadece bu uygulamanın session'ını yerel motora bağla (Windows ayarları değişmez)
-  await session.defaultSession.setProxy({
-    proxyRules: `http://127.0.0.1:${proxyPort};https://127.0.0.1:${proxyPort}`
-  });
-
-  mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 760,
-    title: 'YT-Stream Launcher',
-    backgroundColor: '#0f0f0f',
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      backgroundThrottling: false // Pencere gizlendiğinde müziğin/videonun durmasını önler
-    }
-  });
-
-  buildAppMenu();
-  setupTray();
-
-  mainWindow.loadURL('https://www.youtube.com');
-
-  // Dış bağlantıları da uygulama içinde veya güvenli şekilde aç
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    mainWindow.loadURL(url);
-    return { action: 'deny' };
-  });
-
-  mainWindow.on('close', (event) => {
-    if (!isQuitting) {
-      event.preventDefault();
-      mainWindow.hide();
-    }
-  });
+  tray.setContextMenu(trayMenu);
 });
 
 app.on('before-quit', async () => {
